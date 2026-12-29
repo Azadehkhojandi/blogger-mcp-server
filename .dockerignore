@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+secrets/
+.secrets/
+credentials.json
+client_secret*.json
+token*.json
+.venv/
+__pycache__/
+*.log
