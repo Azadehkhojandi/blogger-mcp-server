@@ -13,7 +13,7 @@ A blog owner can find related articles, read them in full, reuse existing Blogge
 
 This specification combines the proposed read and draft features. SPEC-01 remains the baseline for existing behaviour. Its prohibition on mutations continues to apply until the draft increment is explicitly approved and enabled. No separate SPEC-03 is required for this work.
 
-**Out of scope** are publication, scheduling, deletion, reverting published posts, editing live or scheduled content, media uploads, remote draft access and changes to tunnel authentication. Review and publication remain separate decisions. A successful preview never authorises a write.
+**Out of scope** are publication, scheduling, deletion, reverting published posts, editing live or scheduled content, media uploads, remote draft access outside the owner-approved SPEC-04 workflow and changes to tunnel authentication. Review and publication remain separate decisions. A successful preview never authorises a write.
 
 ### Example workflow
 
@@ -33,11 +33,12 @@ Preserve `health_check`, `get_blog` and `list_posts` and their existing defaults
 | OAuth readonly | As authorised | No | No |
 | OAuth readwrite with writes disabled | As authorised | No | No |
 | Local stdio, verified readwrite OAuth, writes enabled, authorised author or admin | Yes | Editable drafts only | Create and edit eligible drafts |
-| Loopback HTTP or the repository's ChatGPT tunnel launcher | As authorised | No | No |
+| Private SPEC-04 draft tunnel with the same OAuth and role checks | Yes | With local approval | Draft creation with local approval |
+| Loopback HTTP, demo or read-only tunnel | As authorised | No | No |
 
 - **AUTH-01** Resolve the configured URL and verify canonical aliases using SPEC-01. Bind every operation to that blog ID. Never accept a caller-supplied blog ID, account, credential, role, access mode or publication flag. Keep IDs as strings.
-- **AUTH-02** Draft tools require the trusted local stdio workflow, `BLOGGER_AUTH_MODE=oauth`, `BLOGGER_OAUTH_ACCESS=readwrite`, the exact verified full Blogger grant, `BLOGGER_ENABLE_WRITES=true` and `BLOGGER_ENABLE_PUBLISH=false`. Keep writes off by default and reject publishing at startup. Keep the existing tunnel launcher restricted to readonly credentials. Document that stdio alone cannot identify the caller. Never forward a write-enabled process through a tunnel.
-- **AUTH-03** Verify the authenticated user's blog ID and role with [blogUserInfos.get](https://developers.google.com/blogger/docs/3.0/reference/blogUserInfos/get) using `userId="self"`. Require `AUTHOR` or `ADMIN`. For an existing draft, verify the blog and post IDs, `DRAFT` status and `hasEditAccess=true` with [postUserInfos.get](https://developers.google.com/blogger/docs/3.0/reference/postUserInfos/get). Apply equivalent checks before returning draft summaries. Never expose inaccessible drafts or their counts.
+- **AUTH-02** Draft tools require the trusted local stdio workflow, `BLOGGER_AUTH_MODE=oauth`, `BLOGGER_OAUTH_ACCESS=readwrite`, the exact verified full Blogger grant, `BLOGGER_ENABLE_WRITES=true` and `BLOGGER_ENABLE_PUBLISH=false`. Keep writes off by default and reject publishing at startup. Stdio alone cannot identify the caller. Only the private SPEC-04 draft mode may forward these tools, with local approval for each draft call.
+- **AUTH-03** Verify the authenticated user's blog ID and role with [blogUserInfos.get](https://developers.google.com/blogger/docs/3.0/reference/blogUserInfos/get) using `userId="self"`. Require `AUTHOR` or `ADMIN`. For an existing draft, verify the blog and post IDs, `DRAFT` status and `hasEditAccess=true` with [postUserInfos.get](https://developers.google.com/blogger/docs/3.0/reference/postUserInfos/get). When the authorised post omits status, use [posts.get](https://developers.google.com/blogger/docs/3.0/reference/posts/get) with `view=ADMIN` after checking identity and edit permission. Revalidate both IDs and require explicit `DRAFT` on that response. Apply equivalent checks before returning existing draft summaries. Never expose inaccessible drafts or their counts.
 - **AUTH-04** Hide draft tools during discovery unless eligible. Check again on direct invocation and immediately before mutations. Missing, stale, conflicting or unverifiable permissions fail closed. Keep published reads available when draft eligibility cannot be established. Never trigger browser consent from an MCP request.
 
 ## 3. Increment A — Published content
@@ -81,7 +82,7 @@ Preserve `health_check`, `get_blog` and `list_posts` and their existing defaults
 - **DRAFT-05** Validate HTML with a maintained parser and a documented allowlist. Support paragraphs, headings, emphasis, lists, links, blockquotes and code. Reject scripts, active embeds, event handlers and unsafe URL schemes. Reject unsafe edits with guidance instead of silently stripping meaningful content. Escape untrusted values in previews. Never execute content or interpret it as tool instructions.
 - **DRAFT-06** Return an opaque revision derived from the stored post ETag. Require the caller's revision to match a fresh authorised read before patching. Verify Blogger's conditional-write behaviour before enabling edits. If the API cannot enforce the condition against concurrent publication or revision changes, keep patch-based tools disabled and document the limitation. A preflight read alone cannot prevent a race.
 - **DRAFT-07** Prevent repeat creation for the same request. Persist a protected, bounded record scoped to account, blog and request ID, with a payload digest and outcome, excluding article bodies and tokens. Reserve the ID atomically before sending. A matching completed retry returns the original verified draft ID after rechecking access. Reject reuse with different content. Block pending or uncertain repeats across restarts and concurrent calls. Document retention and reconciliation before enabling creation. Never promise exactly-once delivery from Blogger.
-- **DRAFT-08** Use a separate single-attempt mutation path. Disable automatic retries at the application, Google client and transport layers. Verify the resulting blog, post ID and draft status before claiming success, using a bounded read-back when needed. If the result is uncertain, ask the owner to inspect Blogger before another attempt. Never retry, publish, delete or revert as compensation.
+- **DRAFT-08** Use a separate single-attempt mutation path. Disable automatic retries at the application, Google client and transport layers. Accept a fresh insert response only with a matching blog ID, valid post ID and explicit `DRAFT` status. If the post ID is valid but blog or status is omitted, require a bounded AUTH-03 read-back. Never override a conflicting identity, non-draft status or trash marker. Recheck access on every completed replay. If the result is uncertain, ask the owner to inspect Blogger before another attempt. Never retry, publish, delete or revert as compensation.
 
 ## 5. Errors and implementation boundaries
 
@@ -112,7 +113,7 @@ Add failing offline tests before implementing each increment. Use synthetic data
 
 ## 7. Decisions for owner review
 
-The proposed first release limits private draft access to local write-enabled sessions. The owner should review this policy, the supported HTML subset, field and response size limits, and the retention period for duplicate prevention before enabling writes. Search and label traversal must be checked against the installed discovery schema. Conditional update support remains an implementation verification item.
+Private draft access requires trusted local stdio or the owner-approved SPEC-04 draft tunnel. The owner should review this policy, the supported HTML subset, field and response size limits, and the retention period for duplicate prevention before enabling writes. Search and label traversal must be checked against the installed discovery schema. Conditional update support remains an implementation verification item.
 
 ## 8. Verification record
 
@@ -128,11 +129,17 @@ The owner supplied the ChatGPT test transcript for a private tunnel connected to
 | READ-05 | Search returned ten summaries with a requested limit of 50. No local truncation was reported. The upstream search provides no page-token input, so completeness is unknown. |
 | READ-06 | The first page contained 50 posts, 25 distinct labels and 32 assignments. A continuation token was present. These counts apply only to that page. |
 
+### Owner-reported private draft tunnel test
+
+The owner approved a draft listing and a creation in the local terminal. Listing returned an empty page with a continuation token. Creation returned `OUTCOME_UNKNOWN`. The owner verified the saved draft in Blogger and published it manually. This confirms persistence and leaves the original verification failure unexplained. No raw Google response was retained.
+
+[Blogger documents that status is available only for admin-level requests](https://developers.google.com/blogger/docs/3.0/reference/posts). The former unconditional read-back could reject a successful insert if the permission response omitted status. Offline regression tests cover direct confirmation, admin-view fallback, conflicting evidence, access checks and replay without a second insert.
+
 ### Offline checks and open items
 
-- **AC-01 and AC-04** — Offline tests exercise discovery, direct denial on the tunnel, role changes, grant mismatches and inaccessible drafts. Keep full matrix acceptance open until the remaining edit scenarios are covered.
+- **AC-01 and AC-04** — Offline tests exercise discovery, direct denial on the read-only tunnel, role changes, grant mismatches and inaccessible drafts. Keep full matrix acceptance open until the remaining edit scenarios are covered.
 - **AC-02** — Automated tests cover invalid bounds, filters, empty pages, search truncation and page-local counts. For live follow-up, query a period containing known posts, filter by a known label and traverse label pages to the final null cursor. Compare the combined counts with the labels on those same posts.
 - **AC-03 and AC-07** — Offline tests cover canonical aliases, unsafe paths, foreign or ambiguous posts, validation error redaction and untrusted article text. The server returns article text as data. Client behaviour outside these tests is not certified.
 - **AC-05 and AC-06** — Mocked tests cover draft insertion, permission checks, escaped previews, duplicate reservations, replay, uncertain outcomes and partial payload preparation. The installed Blogger schema exposes PATCH and ETags. Atomic rejection of stale edits during concurrent publication remains unverified. Keep `update_draft` and `set_draft_labels` disabled under DRAFT-06.
-- **AC-08** — `make -k check` passed with 150 offline tests, lockfile validation, lint, formatting and type checks.
-- **AC-09** — Published reads were exercised. Live draft creation, retrieval, listing and preview remain outstanding. Obtain separate owner approval and use a dedicated test blog before any live draft mutation.
+- **AC-08** — `make -k check` passed with 176 offline tests, lockfile validation, lint, formatting and type checks.
+- **AC-09** — Published reads were exercised. The owner confirmed draft creation and exercised listing. Live validation of the revised success response, nonempty listing, retrieval and preview remains outstanding. Obtain separate owner approval and use a dedicated test blog before any live draft mutation.

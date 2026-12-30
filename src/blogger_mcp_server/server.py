@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import sys
 from collections.abc import Callable, Sequence
@@ -12,6 +13,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool, ToolResult
 from pydantic import ValidationError as PydanticValidationError
 
+from .approval import Approval, approve_draft
 from .auth import build_auth_provider
 from .blogger_client import BloggerClient
 from .config import Settings, load_settings
@@ -19,6 +21,7 @@ from .draft_content import preview
 from .drafts import DraftSession
 from .errors import SafeBloggerError, protect_diagnostics, safe_error
 
+_approve_drafts = False
 DRAFT_TOOLS = {"list_drafts", "get_draft", "preview_draft", "create_draft"}
 
 
@@ -65,6 +68,18 @@ class ToolPolicy(Middleware):
                 v is None for v in values.values()
             ):
                 return ToolResult(content=str(safe_error("INVALID_REQUEST")), is_error=True)
+        if _approve_drafts and message.name in DRAFT_TOOLS:
+            decision = await asyncio.to_thread(approve_draft, message.name, message.arguments or {})
+            if decision is not Approval.APPROVED:
+                return ToolResult(
+                    content=(
+                        f"ACCESS_DENIED: No local approval received. {decision.value} "
+                        "This call stopped before contacting Blogger. Review one request at a "
+                        "time in the make tunnel-drafts terminal. Enter the code there within "
+                        "45 seconds. Never ask for the code in chat or retry automatically."
+                    ),
+                    is_error=True,
+                )
         try:
             return await call_next(context)
         except (ValidationError, PydanticValidationError):
@@ -234,4 +249,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--approve-drafts", action="store_true")
+    _approve_drafts = parser.parse_args().approve_drafts
     main()

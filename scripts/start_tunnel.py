@@ -93,24 +93,28 @@ def serve_demo() -> None:
     mcp.run(transport="stdio", show_banner=False)
 
 
-def live_settings() -> Settings:
+def live_settings(*, drafts: bool = False) -> Settings:
+    access = "readwrite" if drafts else "readonly"
     try:
         settings = load_settings()
     except ValueError as exc:
         raise TunnelError(str(exc)) from None
     if (
         settings.blogger_auth_mode != "oauth"
-        or settings.blogger_oauth_access != "readonly"
-        or settings.blogger_enable_writes
+        or settings.blogger_oauth_access != access
+        or settings.blogger_enable_writes != drafts
         or settings.blogger_enable_publish
         or settings.mcp_transport != "stdio"
     ):
-        raise TunnelError("Use OAuth readonly with stdio, writes and publishing disabled.")
+        raise TunnelError(
+            f"Use OAuth {access} with stdio, BLOGGER_ENABLE_WRITES={str(drafts).lower()} "
+            "and publishing disabled."
+        )
     try:
         OAuthProvider(settings).load_verified_token()
     except SafeBloggerError:
         raise TunnelError(
-            "Check GOOGLE_TOKEN_FILE and permissions. Authenticate with readonly access."
+            f"Check GOOGLE_TOKEN_FILE and permissions. Authenticate with {access} access."
         ) from None
     return settings
 
@@ -130,12 +134,14 @@ def write_launcher(directory: Path, settings: Settings | None) -> Path:
             f"GOOGLE_TOKEN_FILE={settings.google_token_file.expanduser().absolute()}",
             f"BLOGGER_REQUEST_TIMEOUT_SECONDS={settings.blogger_request_timeout_seconds}",
             "BLOGGER_AUTH_MODE=oauth",
-            "BLOGGER_OAUTH_ACCESS=readonly",
-            "BLOGGER_ENABLE_WRITES=false",
+            f"BLOGGER_OAUTH_ACCESS={settings.blogger_oauth_access}",
+            f"BLOGGER_ENABLE_WRITES={str(settings.blogger_enable_writes).lower()}",
             "BLOGGER_ENABLE_PUBLISH=false",
             "MCP_TRANSPORT=stdio",
         ]
         command.extend(["-m", "blogger_mcp_server.server"])
+        if settings.blogger_enable_writes:
+            command.append("--approve-drafts")
     launcher.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n", encoding="utf-8")
     launcher.chmod(0o700)
     return launcher
@@ -157,16 +163,19 @@ def runtime_key() -> str:
     return key
 
 
-def launch(*, demo: bool, check: bool) -> None:
+def launch(*, demo: bool, check: bool, drafts: bool = False) -> None:
     client = shutil.which(os.environ.get("TUNNEL_CLIENT", "tunnel-client"))
     if not client:
         raise TunnelError("Install tunnel-client on PATH or set TUNNEL_CLIENT to its executable.")
-    settings = None if demo else live_settings()
+    settings = None if demo else live_settings(drafts=drafts)
     tunnel_id = (os.environ.get("OPENAI_TUNNEL_ID") or input("OpenAI tunnel ID: ")).strip()
     if not re.fullmatch(r"tunnel_[A-Za-z0-9_-]+", tunnel_id):
         raise TunnelError("Check OPENAI_TUNNEL_ID. Expected a tunnel_ identifier.")
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG") if k in os.environ}
     profile = "blogger-demo" if demo else "blogger-readonly"
+    if drafts:
+        profile = "blogger-drafts"
+        print("Owner-only session. Review each draft request in this terminal.", flush=True)
     with tempfile.TemporaryDirectory(prefix="blogger-tunnel-") as tmp:
         launcher = write_launcher(Path(tmp), settings)
         flags = ["--profile-dir", tmp, "--profile", profile]
@@ -218,6 +227,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="validate without starting a tunnel")
+    modes.add_argument("--drafts", action="store_true", help="require local draft approval")
     modes.add_argument("--demo", action="store_true", help="use only synthetic Blogger data")
     modes.add_argument("--serve-demo", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -225,7 +235,7 @@ def main() -> int:
         if args.serve_demo:
             serve_demo()
         else:
-            launch(demo=args.demo, check=args.check)
+            launch(demo=args.demo, check=args.check, drafts=args.drafts)
     except TunnelError as exc:
         print(exc, file=sys.stderr)
         return 1

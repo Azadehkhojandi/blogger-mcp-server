@@ -1,6 +1,6 @@
 # Blogger MCP Server
 
-A secure Python/Model Context Protocol server for Google Blogger, built with FastMCP and Google Blogger API v3. Use a Google API key to explore published articles or Google OAuth for authorised reads and optional local draft creation.
+A secure Python/Model Context Protocol server for Google Blogger, built with FastMCP and Google Blogger API v3. Use a Google API key to explore published articles or Google OAuth for authorised reads and optional draft creation.
 
 ## Current capabilities
 
@@ -15,7 +15,7 @@ A secure Python/Model Context Protocol server for Google Blogger, built with Fas
 - Safe structured error codes and redacted HTTP error handling
 - Local stdio and loopback-only Streamable HTTP transports
 
-The default server and the [ChatGPT tunnel](#chatgpt-integration) are read-only. [Local draft tools](#local-draft-tools) require explicit opt-in. Editing, publication, scheduling, deletion and remote MCP authentication are unavailable.
+The default server and `make tunnel` are read-only. [Local draft tools](#local-draft-tools) and the [private draft tunnel](#drafts-in-chatgpt) require explicit opt-in. In-place editing, publication, scheduling, deletion and remote MCP authentication are unavailable.
 
 ## Requirements
 
@@ -140,7 +140,7 @@ For example, call `list_posts` with `{"labels":["Python"],"start_date":"2025-01-
 
 ### Local draft tools
 
-Use these tools only in a trusted local stdio client. Stdio cannot identify who is on the other end. Never forward a write-enabled process through a tunnel. Loopback HTTP, the demo and the repository's tunnel launcher exclude all draft tools.
+Use trusted local stdio or the [private draft tunnel](#drafts-in-chatgpt). Stdio cannot identify the caller. Never forward the ordinary write-enabled server directly. Loopback HTTP, the demo and `make tunnel` exclude all draft tools.
 
 1. Start with [OAuth setup](#oauth-setup), set `BLOGGER_OAUTH_ACCESS=readwrite` and point `GOOGLE_TOKEN_FILE` at a separate file. Run `uv run python scripts/authenticate.py` for the full Blogger grant.
 2. Set `MCP_TRANSPORT=stdio`, `BLOGGER_ENABLE_PUBLISH=false` and, only when ready to create real drafts, `BLOGGER_ENABLE_WRITES=true`. Restart the local server and refresh tool discovery.
@@ -195,7 +195,7 @@ npx --package=node@24 --package=@modelcontextprotocol/inspector@latest mcp-inspe
 
 ## ChatGPT integration
 
-ChatGPT discovered all seven read tools through the [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The tunnel client launches the server locally over stdio. The server uses read-only Google OAuth to retrieve published content from the configured blog.
+ChatGPT discovered all seven read tools through the [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). The tunnel client launches the server locally over stdio. In the default tunnel mode the server uses read-only Google OAuth to retrieve published content from the configured blog.
 
 **Keep the connection private.** Google OAuth authorises access to Blogger. The server has no separate sign-in for MCP callers, so anyone who can use the connection can request data through your Google account. Restrict the tunnel and plugin to your own account and only connect a blog whose results you can share with ChatGPT.
 
@@ -209,6 +209,7 @@ ChatGPT discovered all seven read tools through the [OpenAI Secure MCP Tunnel](h
 |---|---|
 | `make tunnel-demo` | Starts the private tunnel with synthetic data. No Blogger configuration or Google consent is needed. |
 | `make tunnel-check` | Checks local read-only settings, token permissions and stored grant, then runs `tunnel-client doctor`. It does not call Blogger or leave a tunnel running. |
+| `make tunnel-drafts` | Starts an owner-only session with local confirmation for draft reads and creation. |
 | `make tunnel` | Runs the same checks and starts the live read-only stdio server through the tunnel. |
 
 The launcher creates a private temporary profile for each run and removes it on exit. The tunnel runtime key stays out of the Blogger process. You do not need a separate server terminal, a public URL or the original temporary zsh scripts.
@@ -244,6 +245,34 @@ Select the plugin in a new chat and try these prompts in order.
 
 Press **Ctrl+C** in the tunnel terminal to stop the connection. To reconnect, rerun the same launch command with the same tunnel ID. If you still see **Sample garden**, stop any remaining demo client and verify the selected tunnel.
 
+### Drafts in ChatGPT
+
+1. Restrict the plugin and tunnel to your own account. Stop the existing client with **Ctrl+C**. Keep the terminal private because it displays proposed draft content.
+2. Follow [OAuth setup](#oauth-setup) with a separate readwrite token and an author or admin account. For a smoke test, use a dedicated test blog with owner approval. Replace the token path below. The subshell leaves your normal settings unchanged.
+
+```bash
+(
+  export BLOGGER_AUTH_MODE=oauth BLOGGER_OAUTH_ACCESS=readwrite MCP_TRANSPORT=stdio
+  export GOOGLE_TOKEN_FILE="/absolute/path/to/token-readwrite.json"
+  export BLOGGER_ENABLE_WRITES=true BLOGGER_ENABLE_PUBLISH=false
+  make tunnel-drafts
+)
+```
+
+3. Use the same private tunnel ID and runtime key. Refresh the plugin's tools and open a new chat. Expect seven published read and health tools plus the four [draft tools](#local-draft-tools).
+4. Try “Use blogger-mcp-local to call list_drafts with max_results=1.” Review the operation and arguments in your terminal. Type the displayed code there within 45 seconds to share the result. Return alone denies it. If the server lacks a foreground controlling terminal, draft calls fail closed. Never send the approval code to ChatGPT.
+5. To prepare an article, paste your text and ask ChatGPT to show the title, supported HTML and labels first. When ready, explicitly request `create_draft` with a unique request ID. Approve only the intended request. Verify the saved draft in Blogger.
+6. To revise a draft, ask for `get_draft` and review the suggested changes in chat. To keep the same ID, apply them in Blogger. To keep both versions, explicitly request a separate `create_draft` with the revised content, desired labels and a new request ID. Each saved copy is an independent draft.
+7. Stop with **Ctrl+C** and restart the read-only tunnel when finished. Refresh discovery again.
+
+**Matching an earlier article date.** Draft creation sends no publication date. In Blogger, check **Settings → Formatting → Time zone**, open the draft and choose **Published on → Set date and time**. Enter the original calendar date in the blog's time zone. To match the instant, convert the source timestamp with its original offset first. Review and publish manually when ready, then check the displayed date. See [Blogger Help](https://support.google.com/blogger/answer/154172?hl=en). The [API scheduling parameter](https://developers.google.com/blogger/docs/3.0/reference/posts/publish) has no documented guarantee for past dates.
+
+### Troubleshooting draft access
+
+A healthy `health_check` only confirms that the MCP server responds. If you see `ACCESS_DENIED: No local approval received`, the server stopped that call before contacting Blogger. Keep the foreground terminal visible and request only `list_drafts` with `max_results=1`. The error identifies a busy prompt, unavailable terminal, timeout, blank response, incomplete line or mismatched code. Enter the six characters for the current request and press Return. Surrounding spaces, tabs and nonbreaking spaces are ignored. Check the terminal for `Local approval accepted.` This confirms only the approval step. Wait for Blogger’s result before assuming a draft was saved. Restart `make tunnel-drafts` after code changes.
+
+If approval succeeds and access is still denied, verify the selected Google account has an author or admin role on the configured blog and refresh plugin discovery. Inspect Blogger before repeating any creation whose outcome is unclear.
+
 ## Development
 
 ```bash
@@ -276,6 +305,7 @@ src/blogger_mcp_server/
   blogger_client.py
   errors.py
   content.py
+  approval.py
   draft_content.py
   drafts.py
   journal.py
@@ -291,7 +321,7 @@ spec/
 
 ## Project status
 
-SPEC-01 remains a draft with offline regression coverage. Live `get_blog` checks succeeded with an API key and read-only OAuth. Live read/write consent and token refresh remain unverified. Before publishing publicly, check the ignore rules and Git history for secrets and confirm that any exposed credentials have been revoked.
+SPEC-01 remains a draft with offline regression coverage. Live `get_blog` checks succeeded with an API key and read-only OAuth. The owner exercised readwrite OAuth through the draft tunnel. Live token refresh remains unverified. Before publishing publicly, check the ignore rules and Git history for secrets and confirm that any exposed credentials have been revoked.
 
 ### SPEC-02 verification
 
@@ -305,7 +335,13 @@ The owner tested the read-only ChatGPT connection on 30 December 2026. ChatGPT l
 | Labels | The first 50 posts had 25 distinct labels and 32 label assignments. Another page was available. |
 | Date range | A 2025 query returned no posts and no continuation token. |
 
-Live follow-up checks cover a date range with known posts, filtering by an existing label and combining label counts across pages. The four local draft tools have offline coverage only. A disposable live draft requires separate owner approval. See the [SPEC-02 verification record](spec/spec-02-blog-discovery-and-draft-management.md#8-verification-record) for the remaining acceptance criteria.
+Live follow-up checks cover a date range with known posts, filtering by an existing label and combining label counts across pages.
+
+**Private draft tunnel.** The owner approved `list_drafts` and `create_draft` through ChatGPT. Listing returned an empty page with a continuation token. Creation returned `OUTCOME_UNKNOWN`, but the owner found the draft in Blogger and published it manually. The MCP server did not publish it.
+
+**Verification fix.** A matching blog ID, valid post ID and explicit `DRAFT` status in the insert response confirm creation. For incomplete responses the server verifies edit access and reads back the saved draft. [Blogger only supplies status for admin-level requests](https://developers.google.com/blogger/docs/3.0/reference/posts), so a missing status in the permission lookup triggers an [admin-view lookup](https://developers.google.com/blogger/docs/3.0/reference/posts/get). Unverified outcomes remain reserved. Never recreate an article already found in Blogger.
+
+The updated verification path has offline coverage. A live retest requires separate owner approval and a disposable draft on a dedicated test blog. See the [SPEC-02 verification record](spec/spec-02-blog-discovery-and-draft-management.md#8-verification-record) for the remaining acceptance criteria.
 
 ## License
 

@@ -172,3 +172,76 @@ async def test_stdio_launcher(tmp_path, configured, demo):
             raise_on_error=False,
         )
         assert denied.is_error and "ACCESS_DENIED" in str(denied.content)
+
+
+def test_draft_tunnel_requires_explicit_access(configured, monkeypatch, tmp_path):
+    with pytest.raises(tunnel.TunnelError):
+        tunnel.live_settings(drafts=True)
+    monkeypatch.setenv("BLOGGER_OAUTH_ACCESS", "readwrite")
+    monkeypatch.setenv("BLOGGER_ENABLE_WRITES", "true")
+    with pytest.raises(tunnel.TunnelError):
+        tunnel.live_settings(drafts=True)
+    configured.save(
+        configured.load() | {"granted_scopes": [READWRITE_SCOPE], "scopes": [READWRITE_SCOPE]}
+    )
+    with pytest.raises(tunnel.TunnelError):
+        tunnel.live_settings()
+    settings = tunnel.live_settings(drafts=True)
+    script = tunnel.write_launcher(tmp_path, settings).read_text()
+    assert "BLOGGER_OAUTH_ACCESS=readwrite" in script
+    assert "BLOGGER_ENABLE_WRITES=true" in script
+    assert "BLOGGER_ENABLE_PUBLISH=false" in script
+    assert "--approve-drafts" in script
+    assert KEY not in script and "synthetic-secret" not in script
+    monkeypatch.setenv("BLOGGER_ENABLE_WRITES", "false")
+    with pytest.raises(tunnel.TunnelError):
+        tunnel.live_settings(drafts=True)
+
+
+@pytest.mark.parametrize(
+    "reply,outcome",
+    [
+        ("abc123\n", "APPROVED"),
+        (" abc123 \n", "APPROVED"),
+        ("\u00a0abc123\u00a0\n", "APPROVED"),
+        ("\n", "DECLINED"),
+        ("abc123", "INCOMPLETE"),
+        ("abc 123\n", "MISMATCH"),
+        ("abc123x\n", "MISMATCH"),
+        ("abc124\n", "MISMATCH"),
+        ("abc123\n", "EXPIRED"),
+        (None, "EXPIRED"),
+    ],
+)
+def test_local_approval(monkeypatch, reply, outcome):
+    from blogger_mcp_server import approval
+
+    terminal = Mock()
+    terminal.readline.return_value = reply
+    elapsed = 46 if outcome == "EXPIRED" else 2
+    monkeypatch.setattr(approval, "monotonic", Mock(side_effect=[0, elapsed]))
+    handle = Mock()
+    handle.__enter__ = Mock(return_value=terminal)
+    handle.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(approval, "open", Mock(return_value=handle), raising=False)
+    monkeypatch.setattr(approval.secrets, "token_hex", lambda _: "abc123")
+    monkeypatch.setattr(approval.os, "tcgetpgrp", lambda _: approval.os.getpgrp())
+    monkeypatch.setattr(approval.select, "select", lambda *args: ([terminal] if reply else [],))
+    args = {"title": "A\x1b[2J", "page_token": KEY}
+    assert approval.approve_draft("create_draft", args).name == outcome
+    prompt = terminal.write.call_args_list[0].args[0]
+    assert "create_draft" in prompt and KEY not in prompt and "\x1b" not in prompt
+
+
+def test_approval_without_terminal(monkeypatch):
+    from blogger_mcp_server import approval
+
+    monkeypatch.setattr(approval, "open", Mock(side_effect=OSError), raising=False)
+    assert approval.approve_draft("list_drafts", {}).name == "UNAVAILABLE"
+
+
+def test_overlapping_approval():
+    from blogger_mcp_server import approval
+
+    with approval._prompt:
+        assert approval.approve_draft("create_draft", {}).name == "BUSY"

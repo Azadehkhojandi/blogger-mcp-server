@@ -1,4 +1,4 @@
-.PHONY: help install check lint format format-check typecheck test lock-check fix tunnel tunnel-check tunnel-demo
+.PHONY: help install check lint format format-check typecheck test lock-check fix tunnel tunnel-check tunnel-demo tunnel-drafts
 
 help:
 	@echo "Available commands:"
@@ -12,6 +12,7 @@ help:
 	@echo "  make lock-check   Verify dependency lockfile"
 	@echo "  make fix          Fix lint and formatting issues"
 	@echo "  make tunnel       Start a private read-only ChatGPT tunnel"
+	@echo "  make tunnel-drafts Start an owner-approved ChatGPT draft session"
 	@echo "  make tunnel-check Check read-only settings and tunnel configuration"
 	@echo "  make tunnel-demo  Start a tunnel with synthetic Blogger data"
 
@@ -51,3 +52,6 @@ tunnel-check:
 
 tunnel-demo:
 	uv run python scripts/start_tunnel.py --demo
+
+tunnel-drafts:
+	uv run python scripts/start_tunnel.py --drafts

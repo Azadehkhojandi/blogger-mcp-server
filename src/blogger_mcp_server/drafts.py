@@ -1,4 +1,4 @@
-"""Authorised, local-only access to Blogger drafts."""
+"""Authorised access to Blogger drafts over stdio."""
 
 from __future__ import annotations
 
@@ -115,12 +115,30 @@ class DraftSession:
         access = resource(info.get("post_user_info"))
         if (
             not matches(post, self.blog_id, draft_id)
-            or post.get("status") != "DRAFT"
             or post.get("trashed")
             or access.get("userId") != self.account
             or access.get("blogId") != self.blog_id
             or access.get("postId") != draft_id
             or access.get("hasEditAccess") is not True
+        ):
+            raise safe_error("NOT_FOUND")
+        # postUserInfos.get has no view parameter. Blogger may omit status
+        # outside an admin view. Check access before requesting that view.
+        if "status" not in post:
+            try:
+                post = self.client.execute(
+                    self.service.posts().get(
+                        blogId=self.blog_id, postId=draft_id, view="ADMIN", maxComments=0
+                    )
+                )
+            except SafeBloggerError as exc:
+                if exc.code == "ACCESS_DENIED":
+                    raise safe_error("NOT_FOUND") from None
+                raise
+        if (
+            not matches(post, self.blog_id, draft_id)
+            or post.get("status") != "DRAFT"
+            or post.get("trashed")
         ):
             raise safe_error("NOT_FOUND")
         return post
@@ -177,13 +195,19 @@ class DraftSession:
         saved = insert_once(request, self.blog_id, self.client.timeout_seconds)
         if (
             not valid_id(saved.get("id"))
-            or saved.get("status", "DRAFT") != "DRAFT"
+            or saved.get("trashed")
+            or ("status" in saved and saved["status"] != "DRAFT")
             or ("blog" in saved and not matches(saved, self.blog_id))
         ):
             raise safe_error("OUTCOME_UNKNOWN")
         post_id = str(saved["id"])
         try:
-            confirmed = self._editable(post_id)
+            # A complete posts.insert response verifies this single creation.
+            # Replays always recheck current edit access and status above.
+            if matches(saved, self.blog_id, post_id) and saved.get("status") == "DRAFT":
+                confirmed = saved
+            else:
+                confirmed = self._editable(post_id)
             journal.complete(post_id)
         except (SafeBloggerError, OSError):
             raise safe_error("OUTCOME_UNKNOWN") from None

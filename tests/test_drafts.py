@@ -63,6 +63,9 @@ def context(tmp_path, monkeypatch):
         assert method == "GET"
         if "/users/self/" in uri:
             data = responses["access" if "/posts/" in uri else "role"]
+        elif "/posts/7" in uri:
+            assert "view=ADMIN" in uri
+            data = responses["admin_post"]
         elif "/posts" in uri:
             assert "status=DRAFT" in uri and "fetchBodies=false" in uri
             data = responses["drafts"]
@@ -295,3 +298,101 @@ def test_independent_creations_share_journal(context):
         (settings.google_token_file.parent / ".blogger-draft-requests.json").read_text()
     )
     assert len(data) == 2 and all(set(record) == {"payload", "id"} for record in data.values())
+
+
+@pytest.mark.asyncio
+async def test_tunnel_approval_per_call(context, monkeypatch):
+    _, _, connection = context
+    from blogger_mcp_server.approval import Approval
+
+    reasons = [Approval.EXPIRED, Approval.BUSY, Approval.MISMATCH]
+    approve = Mock(side_effect=[*reasons, Approval.APPROVED])
+    monkeypatch.setattr(server, "_approve_drafts", True)
+    monkeypatch.setattr(server, "approve_draft", approve)
+    async with Client(server.mcp) as client:
+        assert "create_draft" in {tool.name for tool in await client.list_tools()}
+        await client.call_tool("health_check", {})
+        approve.assert_not_called()
+        for tool, args in [
+            ("list_drafts", {"max_results": 1}),
+            ("get_draft", {"draft_id": "7"}),
+            ("create_draft", CREATE),
+        ]:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+            assert result.is_error and "ACCESS_DENIED" in str(result.content)
+            assert "local approval" in str(result.content)
+            assert "45 seconds" in str(result.content)
+            assert "quota" not in str(result.content)
+            assert reasons[approve.call_count - 1].value in str(result.content)
+            assert CREATE["content_html"] not in str(result.content)
+        connection.request.assert_not_called()
+        assert (await client.call_tool("create_draft", CREATE)).structured_content["id"] == "7"
+        assert approve.call_count == 4
+        connection.request.assert_called_once()
+
+
+def test_complete_insert_confirms_creation_without_second_lookup(context):
+    _, responses, connection = context
+    del responses["access"]
+    result = server.create_draft(**CREATE)
+    assert result["id"] == "7" and result["status"] == "DRAFT"
+    assert "content" not in result and "content_html" not in result
+    responses["access"] = ACCESS | {"post": DRAFT | {"status": "LIVE"}}
+    with pytest.raises(SafeBloggerError, match="NOT_FOUND"):
+        server.create_draft(**CREATE)
+    connection.request.assert_called_once()
+
+
+def test_missing_status_uses_authorised_admin_view(context):
+    _, responses, connection = context
+    partial = {k: v for k, v in DRAFT.items() if k != "status"}
+    connection.getresponse.return_value.read.return_value = json.dumps(partial).encode()
+    responses["access"] = ACCESS | {"post": partial}
+    responses["admin_post"] = DRAFT | {"etag": '"confirmed"'}
+    for _ in range(2):
+        result = server.create_draft(**CREATE)
+        assert result["status"] == "DRAFT" and result["revision"] == '"confirmed"'
+    assert server.list_drafts()["drafts"] == [result]
+    assert server.get_draft("7")["content_html"] == DRAFT["content"]
+    connection.request.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": "999"},
+        {"blog": {"id": "99"}},
+        {"status": "LIVE"},
+        {"status": "SCHEDULED"},
+        {"status": None},
+        {"trashed": True},
+    ],
+)
+def test_invalid_confirmation_never_reinserts(context, change):
+    _, responses, connection = context
+    connection.getresponse.return_value.read.return_value = b'{"id":"7"}'
+    responses["access"] = ACCESS | {"post": {"id": "7", "blog": {"id": "42"}}}
+    responses["admin_post"] = DRAFT | change
+    for _ in range(2):
+        with pytest.raises(SafeBloggerError, match="OUTCOME_UNKNOWN"):
+            server.create_draft(**CREATE)
+    connection.request.assert_called_once()
+
+
+@pytest.mark.parametrize("change", [{"trashed": True}, {"status": "LIVE"}, {"status": None}])
+def test_conflicting_insert_cannot_be_overridden_by_read(context, change):
+    connection = context[2]
+    connection.getresponse.return_value.read.return_value = json.dumps(DRAFT | change).encode()
+    with pytest.raises(SafeBloggerError, match="OUTCOME_UNKNOWN"):
+        server.create_draft(**CREATE)
+    connection.request.assert_called_once()
+
+
+def test_missing_status_requires_access_before_admin_read(context):
+    _, responses, _ = context
+    responses["access"] = {
+        "post": {"id": "7", "blog": {"id": "42"}},
+        "post_user_info": ACCESS["post_user_info"] | {"hasEditAccess": False},
+    }
+    with pytest.raises(SafeBloggerError, match="NOT_FOUND"):
+        server.get_draft("7")
