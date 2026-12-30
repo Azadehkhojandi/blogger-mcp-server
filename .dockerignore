@@ -1,6 +1,7 @@
 .git
 .env
 .env.*
+!.env.example
 secrets/
 .secrets/
 credentials.json
@@ -9,3 +10,16 @@ token*.json
 .venv/
 __pycache__/
 *.log
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+client.json
+**/client_secret*.json
+**/token*.json
+**/credentials.json
+**/client.json
+**/.env
+**/.env.*
+**/*.log
+**/secrets/
+**/.secrets/

@@ -1,2 +1,4 @@
 def main() -> None:
-    print("Hello from blogger-mcp-server!")
+    from .server import main as server_main
+
+    server_main()
