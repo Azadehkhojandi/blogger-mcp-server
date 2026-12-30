@@ -14,6 +14,8 @@ class SafeBloggerError(RuntimeError):
 
 
 ERROR_MESSAGES = {
+    "CONFLICT": "Reload the draft or reconcile the request ID.",
+    "OUTCOME_UNKNOWN": "Inspect Blogger before any further attempt. Do not retry automatically.",
     "INVALID_REQUEST": "Check tool inputs.",
     "AUTHENTICATION_REQUIRED": "Authenticate again or check credentials.",
     "ACCESS_DENIED": "Check permissions, scope or quota restrictions.",

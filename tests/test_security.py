@@ -81,6 +81,10 @@ async def test_in_process_readonly_tools(tmp_path, caplog, capsys, monkeypatch):
             "health_check",
             "get_blog",
             "list_posts",
+            "get_post",
+            "get_post_by_url",
+            "search_posts",
+            "list_labels",
         }
         for name in ["health_check", "get_blog", "list_posts"]:
             assert not (await client.call_tool(name, {})).is_error

@@ -6,7 +6,7 @@ class FakeClient:
     def get_blog(self, url):
         return {"id": "1", "name": "Synthetic", "url": url, "description": "Test"}
 
-    def list_posts(self, url, max_results):
+    def list_posts(self, url, max_results, page_token, labels, start_date, end_date):
         return {
             "posts": [{"id": "p1", "title": "Post", "url": url, "published": "2026-01-01"}],
             "next_page_token": None,

@@ -1,7 +1,7 @@
 [project]
 name = "blogger-mcp-server"
 version = "0.1.0"
-description = "A secure, read-only Google Blogger MCP server foundation"
+description = "Google Blogger MCP server for published reads and optional local draft creation"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

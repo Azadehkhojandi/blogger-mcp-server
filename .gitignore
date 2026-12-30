@@ -28,3 +28,4 @@ build/
 .idea/
 *.log
 client.json
+.blogger-draft-requests.json

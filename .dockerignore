@@ -23,3 +23,5 @@ client.json
 **/*.log
 **/secrets/
 **/.secrets/
+.blogger-draft-requests.json
+**/.blogger-draft-requests.json

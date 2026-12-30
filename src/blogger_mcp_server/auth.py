@@ -44,7 +44,7 @@ class ApiKeyProvider:
         return None
 
 
-class SecureTokenStore:
+class PrivateJsonStore:
     def __init__(self, path: Path) -> None:
         try:
             self.path = path.expanduser().absolute()
@@ -113,14 +113,9 @@ class SecureTokenStore:
             raise safe_error("REAUTHENTICATION_REQUIRED")
         return cast(dict[str, object], data)
 
-    def save(self, data: dict[str, object]) -> None:
-        with self.locked(create=True):
-            self.save_locked(data)
-
-    def save_locked(self, data: dict[str, object]) -> None:
+    def replace_locked(self, data: dict[str, object]) -> None:
+        """Atomically replace private JSON while the caller holds the directory lock."""
         self.check()
-        if not data.get("refresh_token") and self.path.exists():
-            data = {**data, "refresh_token": self.load().get("refresh_token")}
         temp_name = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -136,11 +131,28 @@ class SecureTokenStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temp_name, self.path)
+            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         except (OSError, TypeError, ValueError):
             if temp_name:
                 with suppress(OSError):
                     os.unlink(temp_name)
             raise safe_error("CONFIGURATION_ERROR") from None
+
+
+class SecureTokenStore(PrivateJsonStore):
+    def save(self, data: dict[str, object]) -> None:
+        with self.locked(create=True):
+            self.save_locked(data)
+
+    def save_locked(self, data: dict[str, object]) -> None:
+        self.check()
+        if not data.get("refresh_token") and self.path.exists():
+            data = {**data, "refresh_token": self.load().get("refresh_token")}
+        self.replace_locked(data)
 
 
 def _open_private(path: str, flags: int) -> int:
@@ -182,7 +194,8 @@ class OAuthProvider:
         with self.store.locked():
             return self._load_or_refresh()
 
-    def _load_or_refresh(self) -> Credentials:
+    def load_verified_token(self) -> dict[str, object]:
+        """Check stored grant and fields without refreshing or contacting Google."""
         data = self.store.load()
         required = required_scopes(self.settings.blogger_oauth_access)
         if data.get("granted_scopes") != required or data.get("scopes") != required:
@@ -190,6 +203,11 @@ class OAuthProvider:
         validate_token_fields(data)
         info = {key: data[key] for key in TOKEN_FIELDS}
         info["scopes"] = required
+        return info
+
+    def _load_or_refresh(self) -> Credentials:
+        info = self.load_verified_token()
+        required = required_scopes(self.settings.blogger_oauth_access)
         try:
             credentials = cast(Credentials, Credentials.from_authorized_user_info(info))  # type: ignore[no-untyped-call]
             refresh_before = datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=5)
